@@ -11,4 +11,7 @@ contextBridge.exposeInMainWorld('api', {
     ipcRenderer.invoke('sessions:openTranscript', cwd, cliSessionId),
   summarize: (cwd, cliSessionId) =>
     ipcRenderer.invoke('sessions:summarize', cwd, cliSessionId),
+  detectEditors: () => ipcRenderer.invoke('editors:detect'),
+  openWithEditor: (editorKey, filePath) =>
+    ipcRenderer.invoke('editors:open', editorKey, filePath),
 });

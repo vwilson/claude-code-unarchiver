@@ -296,6 +296,41 @@ async function extractMessagesForSummary(transcriptPath, maxBytes = 200_000) {
   return combined;
 }
 
+async function fileExists(p) {
+  try {
+    await fsp.access(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+let detectedEditorsCache = null;
+
+async function detectEditors() {
+  if (detectedEditorsCache) return detectedEditorsCache;
+  const result = { vscode: null, notepadpp: null };
+  if (process.platform === 'win32') {
+    const vscodeCandidates = [
+      process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs', 'Microsoft VS Code', 'Code.exe'),
+      process.env.PROGRAMFILES && path.join(process.env.PROGRAMFILES, 'Microsoft VS Code', 'Code.exe'),
+      process.env['PROGRAMFILES(X86)'] && path.join(process.env['PROGRAMFILES(X86)'], 'Microsoft VS Code', 'Code.exe'),
+    ].filter(Boolean);
+    for (const p of vscodeCandidates) {
+      if (await fileExists(p)) { result.vscode = p; break; }
+    }
+    const nppCandidates = [
+      process.env.PROGRAMFILES && path.join(process.env.PROGRAMFILES, 'Notepad++', 'notepad++.exe'),
+      process.env['PROGRAMFILES(X86)'] && path.join(process.env['PROGRAMFILES(X86)'], 'Notepad++', 'notepad++.exe'),
+    ].filter(Boolean);
+    for (const p of nppCandidates) {
+      if (await fileExists(p)) { result.notepadpp = p; break; }
+    }
+  }
+  detectedEditorsCache = result;
+  return result;
+}
+
 function spawnClaudePrint(prompt) {
   if (process.platform === 'win32') {
     // Manually construct the command line to avoid Node's shell-arg quoting quirks on Windows.
@@ -309,6 +344,31 @@ function spawnClaudePrint(prompt) {
 }
 
 // ------------------------- additional IPC -------------------------
+
+ipcMain.handle('editors:detect', async () => {
+  const editors = await detectEditors();
+  return { vscode: !!editors.vscode, notepadpp: !!editors.notepadpp };
+});
+
+ipcMain.handle('editors:open', async (_event, editorKey, filePath) => {
+  const normalized = withinSessionsRoot(filePath);
+  if (!normalized) {
+    return { ok: false, error: 'Refusing to open a file outside the sessions directory.' };
+  }
+  const editors = await detectEditors();
+  const editorPath = editors[editorKey];
+  if (!editorPath) {
+    return { ok: false, error: `Editor "${editorKey}" not available.` };
+  }
+  try {
+    const child = spawn(editorPath, [normalized], { detached: true, stdio: 'ignore' });
+    child.on('error', () => {}); // swallow async ENOENT after unref
+    child.unref();
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: `Failed to launch editor: ${err.message}` };
+  }
+});
 
 ipcMain.handle('sessions:openInEditor', async (_event, filePath) => {
   const normalized = withinSessionsRoot(filePath);

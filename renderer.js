@@ -6,6 +6,7 @@ const state = {
   rows: [],
   filter: '',
   unarchivedThisSession: 0,
+  editors: { vscode: false, notepadpp: false },
 };
 
 const dateFmt = new Intl.DateTimeFormat(undefined, {
@@ -21,12 +22,17 @@ function fmtDate(ms) {
   return dateFmt.format(new Date(ms));
 }
 
-const ROW_MENU_ITEMS = [
-  { action: 'open-json', label: 'Open JSON' },
-  { action: 'show-in-explorer', label: 'Show in folder' },
-  { action: 'open-transcript', label: 'Open transcript' },
-  { action: 'summarize', label: 'Summarize' },
-];
+function getRowMenuItems() {
+  const items = [{ action: 'open-json', label: 'Open JSON' }];
+  if (state.editors.vscode) items.push({ action: 'open-vscode', label: 'Open with VS Code' });
+  if (state.editors.notepadpp) items.push({ action: 'open-notepadpp', label: 'Open with Notepad++' });
+  items.push(
+    { action: 'show-in-explorer', label: 'Show in folder' },
+    { action: 'open-transcript', label: 'Open transcript' },
+    { action: 'summarize', label: 'Summarize' }
+  );
+  return items;
+}
 
 function renderRows() {
   const tbody = $('#rows');
@@ -129,7 +135,7 @@ function renderRows() {
     const menu = document.createElement('div');
     menu.className = 'kebab-menu hidden';
     menu.setAttribute('role', 'menu');
-    for (const item of ROW_MENU_ITEMS) {
+    for (const item of getRowMenuItems()) {
       const b = document.createElement('button');
       b.type = 'button';
       b.setAttribute('role', 'menuitem');
@@ -246,6 +252,16 @@ async function handleMenuAction(action, data) {
       if (!r.ok) toast(r.error || 'Failed to reveal file.', 'error');
       break;
     }
+    case 'open-vscode': {
+      const r = await window.api.openWithEditor('vscode', data.path);
+      if (!r.ok) toast(r.error || 'Failed to open in VS Code.', 'error');
+      break;
+    }
+    case 'open-notepadpp': {
+      const r = await window.api.openWithEditor('notepadpp', data.path);
+      if (!r.ok) toast(r.error || 'Failed to open in Notepad++.', 'error');
+      break;
+    }
     case 'open-transcript': {
       const r = await window.api.openTranscript(data.cwd, data.cliSessionId);
       if (!r.ok) toast(r.error || 'Failed to open transcript.', 'error');
@@ -297,7 +313,7 @@ async function summarizeRow(data) {
 
 // ------------------------- wireup -------------------------
 
-document.addEventListener('DOMContentLoaded', () => {
+document.addEventListener('DOMContentLoaded', async () => {
   $('#search').addEventListener('input', (e) => {
     state.filter = e.target.value;
     renderRows();
@@ -354,5 +370,6 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
+  state.editors = await window.api.detectEditors();
   loadSessions();
 });
