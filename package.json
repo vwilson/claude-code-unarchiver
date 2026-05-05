@@ -4,11 +4,32 @@
   "description": "List and un-archive Claude Desktop chat sessions.",
   "main": "main.js",
   "scripts": {
-    "start": "electron ."
+    "start": "electron .",
+    "dist": "electron-builder"
   },
   "private": true,
   "license": "UNLICENSED",
   "devDependencies": {
-    "electron": "latest"
+    "electron": "latest",
+    "electron-builder": "latest"
+  },
+  "build": {
+    "appId": "com.victorwilson.claude-code-unarchiver",
+    "productName": "Claude Code Unarchiver",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "index.html",
+      "renderer.js",
+      "styles.css",
+      "package.json"
+    ],
+    "win": {
+      "target": "portable",
+      "artifactName": "${name}-${version}-portable.${ext}"
+    }
   }
 }
