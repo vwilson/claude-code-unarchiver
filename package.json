@@ -1,0 +1,14 @@
+{
+  "name": "claude-code-unarchiver",
+  "version": "1.0.0",
+  "description": "List and un-archive Claude Desktop chat sessions.",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron ."
+  },
+  "private": true,
+  "license": "UNLICENSED",
+  "devDependencies": {
+    "electron": "latest"
+  }
+}

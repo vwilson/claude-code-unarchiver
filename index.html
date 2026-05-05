@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:;">
+  <title>Claude Code Unarchiver</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header>
+    <h1>Claude Code Unarchiver</h1>
+    <div class="controls">
+      <input id="search" type="search" placeholder="Filter by title, path, or branch…" autocomplete="off" spellcheck="false">
+      <button id="refresh" type="button" title="Re-scan the sessions directory">Refresh</button>
+    </div>
+  </header>
+
+  <main>
+    <div id="banner" class="banner hidden"></div>
+    <div id="status" class="status"></div>
+
+    <table id="sessions">
+      <thead>
+        <tr>
+          <th class="col-date">Last activity</th>
+          <th class="col-title">Title</th>
+          <th class="col-branch">Branch</th>
+          <th class="col-pr">PR</th>
+          <th class="col-action"></th>
+        </tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+
+    <div id="empty" class="empty hidden">No archived sessions.</div>
+  </main>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="renderer.js"></script>
+</body>
+</html>
