@@ -5,6 +5,8 @@ const path = require('node:path');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const crypto = require('node:crypto');
+const os = require('node:os');
+const { spawn } = require('node:child_process');
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -13,6 +15,7 @@ if (!app.requestSingleInstanceLock()) {
 
 // app.getPath('appData') resolves to %APPDATA% on Windows, ~/Library/Application Support on macOS, ~/.config on Linux. Subpath verified on Windows only — macOS/Linux are inferred.
 const SESSIONS_ROOT = path.join(app.getPath('appData'), 'Claude', 'claude-code-sessions');
+const PROJECTS_ROOT = path.join(os.homedir(), '.claude', 'projects');
 
 let mainWindow = null;
 
@@ -108,6 +111,7 @@ ipcMain.handle('sessions:listArchived', async () => {
     rows.push({
       filePath,
       sessionId: parsed.sessionId || entry.name.replace(/\.json$/, ''),
+      cliSessionId: parsed.cliSessionId || null,
       title: parsed.title || '(untitled)',
       cwd,
       cwdShort: cwd ? path.basename(cwd) : '',
@@ -208,4 +212,223 @@ ipcMain.handle('sessions:unarchive', async (_event, filePath) => {
   } finally {
     fsp.unlink(tmpPath).catch(() => {});
   }
+});
+
+// ------------------------- helpers -------------------------
+
+function withinSessionsRoot(filePath) {
+  if (typeof filePath !== 'string' || !filePath) return null;
+  const normalized = path.resolve(filePath);
+  const root = path.resolve(SESSIONS_ROOT);
+  return normalized.startsWith(root + path.sep) ? normalized : null;
+}
+
+async function findTranscriptFor(cwd, cliSessionId) {
+  if (!cliSessionId) return null;
+
+  if (cwd) {
+    // Claude Code's project-dir encoding replaces : \ / . all with -.
+    const encoded = cwd.replace(/[:\\/.]/g, '-');
+    const direct = path.join(PROJECTS_ROOT, encoded, `${cliSessionId}.jsonl`);
+    try {
+      await fsp.access(direct);
+      return direct;
+    } catch {}
+  }
+
+  // Fallback: cliSessionId is a UUID and globally unique, so scan project dirs.
+  try {
+    const dirs = await fsp.readdir(PROJECTS_ROOT, { withFileTypes: true });
+    for (const dir of dirs) {
+      if (!dir.isDirectory()) continue;
+      const candidate = path.join(PROJECTS_ROOT, dir.name, `${cliSessionId}.jsonl`);
+      try {
+        await fsp.access(candidate);
+        return candidate;
+      } catch {}
+    }
+  } catch {}
+
+  return null;
+}
+
+async function extractMessagesForSummary(transcriptPath, maxBytes = 200_000) {
+  const raw = await fsp.readFile(transcriptPath, 'utf8');
+  const lines = raw.split(/\r?\n/);
+  const out = [];
+
+  for (const line of lines) {
+    if (!line) continue;
+    let obj;
+    try {
+      obj = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (obj.type !== 'user' && obj.type !== 'assistant') continue;
+
+    const content = obj.message && obj.message.content;
+    let text = '';
+    if (typeof content === 'string') {
+      text = content;
+    } else if (Array.isArray(content)) {
+      text = content
+        .filter((b) => b && b.type === 'text' && typeof b.text === 'string')
+        .map((b) => b.text)
+        .join('\n');
+    }
+    text = text.trim();
+    if (!text) continue;
+
+    out.push(`${obj.type === 'user' ? 'User' : 'Assistant'}: ${text}`);
+  }
+
+  let combined = out.join('\n\n');
+  if (combined.length > maxBytes) {
+    // Keep the goal (head) and the outcome (tail); drop the middle.
+    const head = Math.floor(maxBytes / 3);
+    const tail = maxBytes - head;
+    combined =
+      combined.slice(0, head) +
+      '\n\n[... transcript truncated ...]\n\n' +
+      combined.slice(-tail);
+  }
+  return combined;
+}
+
+function spawnClaudePrint(prompt) {
+  if (process.platform === 'win32') {
+    // Manually construct the command line to avoid Node's shell-arg quoting quirks on Windows.
+    // cmd.exe quoting: wrap in "..." and double up internal " characters.
+    const escaped = prompt.replace(/"/g, '""');
+    return spawn('cmd.exe', ['/d', '/s', '/c', `claude -p "${escaped}"`], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+  }
+  return spawn('claude', ['-p', prompt], { stdio: ['pipe', 'pipe', 'pipe'] });
+}
+
+// ------------------------- additional IPC -------------------------
+
+ipcMain.handle('sessions:openInEditor', async (_event, filePath) => {
+  const normalized = withinSessionsRoot(filePath);
+  if (!normalized) {
+    return { ok: false, error: 'Refusing to open a file outside the sessions directory.' };
+  }
+  const failure = await shell.openPath(normalized);
+  if (failure) return { ok: false, error: failure };
+  return { ok: true };
+});
+
+ipcMain.handle('sessions:showInExplorer', async (_event, filePath) => {
+  const normalized = withinSessionsRoot(filePath);
+  if (!normalized) {
+    return { ok: false, error: 'Refusing to reveal a file outside the sessions directory.' };
+  }
+  shell.showItemInFolder(normalized);
+  return { ok: true };
+});
+
+ipcMain.handle('sessions:openTranscript', async (_event, cwd, cliSessionId) => {
+  const transcript = await findTranscriptFor(cwd, cliSessionId);
+  if (!transcript) {
+    return { ok: false, error: 'Transcript not found in ~/.claude/projects.' };
+  }
+  const failure = await shell.openPath(transcript);
+  if (failure) return { ok: false, error: failure };
+  return { ok: true };
+});
+
+ipcMain.handle('sessions:summarize', async (_event, cwd, cliSessionId) => {
+  const transcript = await findTranscriptFor(cwd, cliSessionId);
+  if (!transcript) {
+    return { ok: false, error: 'Transcript not found in ~/.claude/projects.' };
+  }
+
+  let body;
+  try {
+    body = await extractMessagesForSummary(transcript);
+  } catch (err) {
+    return { ok: false, error: `Failed to read transcript: ${err.message}` };
+  }
+  if (!body) {
+    return { ok: false, error: 'Transcript contains no readable user/assistant messages.' };
+  }
+
+  const prompt =
+    'Briefly summarize this Claude Code session in 3-5 sentences. Focus on the user goal, what was actually changed or done, and the outcome. Be direct and concrete; do not pad or hedge.';
+
+  return await new Promise((resolve) => {
+    let child;
+    try {
+      child = spawnClaudePrint(prompt);
+    } catch (err) {
+      resolve({ ok: false, error: `Failed to launch claude CLI: ${err.message}` });
+      return;
+    }
+
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    let resolved = false;
+
+    const finish = (result) => {
+      if (resolved) return;
+      resolved = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        child.kill();
+      } catch {}
+      finish({ ok: false, error: 'Summarization timed out after 2 minutes.' });
+    }, 120_000);
+
+    child.stdout.on('data', (d) => {
+      stdout += d.toString();
+    });
+    child.stderr.on('data', (d) => {
+      stderr += d.toString();
+    });
+
+    child.on('error', (err) => {
+      const isENOENT = err && err.code === 'ENOENT';
+      finish({
+        ok: false,
+        error: isENOENT
+          ? 'claude CLI not found on PATH. Install Claude Code or check that `claude` works in a regular terminal.'
+          : `Failed to launch claude CLI: ${err.message}`,
+      });
+    });
+
+    child.on('close', (code) => {
+      if (timedOut) return;
+      if (code !== 0) {
+        const tail = stderr.trim().slice(-500);
+        finish({
+          ok: false,
+          error: tail
+            ? `claude CLI exited with code ${code}: ${tail}`
+            : `claude CLI exited with code ${code}.`,
+        });
+        return;
+      }
+      const summary = stdout.trim();
+      if (!summary) {
+        finish({ ok: false, error: 'claude CLI returned an empty summary.' });
+        return;
+      }
+      finish({ ok: true, summary });
+    });
+
+    try {
+      child.stdin.write(body);
+      child.stdin.end();
+    } catch {
+      // Ignore — the error/close handlers will surface the real failure.
+    }
+  });
 });

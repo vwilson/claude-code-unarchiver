@@ -38,6 +38,24 @@
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
+  <dialog id="summary-modal" aria-labelledby="summary-title">
+    <div class="modal-header">
+      <h2 id="summary-title">Summary</h2>
+      <button type="button" class="modal-close" data-action="close" aria-label="Close">×</button>
+    </div>
+    <div class="summary-body">
+      <div class="summary-loading">
+        <div class="spinner" aria-hidden="true"></div>
+        <p>Summarizing… this may take 10–60 seconds.</p>
+      </div>
+      <div class="summary-content hidden"></div>
+    </div>
+    <div class="summary-footer hidden">
+      <button type="button" class="btn-copy" data-action="copy">Copy</button>
+      <button type="button" data-action="close">Close</button>
+    </div>
+  </dialog>
+
   <script src="renderer.js"></script>
 </body>
 </html>

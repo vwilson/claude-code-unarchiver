@@ -21,6 +21,13 @@ function fmtDate(ms) {
   return dateFmt.format(new Date(ms));
 }
 
+const ROW_MENU_ITEMS = [
+  { action: 'open-json', label: 'Open JSON' },
+  { action: 'show-in-explorer', label: 'Show in folder' },
+  { action: 'open-transcript', label: 'Open transcript' },
+  { action: 'summarize', label: 'Summarize' },
+];
+
 function renderRows() {
   const tbody = $('#rows');
   const empty = $('#empty');
@@ -94,15 +101,48 @@ function renderRows() {
 
     const tdAction = document.createElement('td');
     tdAction.className = 'col-action';
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'btn-unarchive';
-    btn.textContent = 'Unarchive';
-    btn.dataset.path = row.filePath;
-    btn.dataset.sessionId = row.sessionId;
-    tdAction.appendChild(btn);
-    tr.appendChild(tdAction);
 
+    const unarchiveBtn = document.createElement('button');
+    unarchiveBtn.type = 'button';
+    unarchiveBtn.className = 'btn-unarchive';
+    unarchiveBtn.textContent = 'Unarchive';
+    unarchiveBtn.dataset.path = row.filePath;
+    unarchiveBtn.dataset.sessionId = row.sessionId;
+    tdAction.appendChild(unarchiveBtn);
+
+    const wrap = document.createElement('div');
+    wrap.className = 'kebab-wrap';
+
+    const kebab = document.createElement('button');
+    kebab.type = 'button';
+    kebab.className = 'kebab';
+    kebab.textContent = '⋯';
+    kebab.setAttribute('aria-label', 'More actions');
+    kebab.setAttribute('aria-haspopup', 'menu');
+    kebab.setAttribute('aria-expanded', 'false');
+    kebab.dataset.path = row.filePath;
+    kebab.dataset.sessionId = row.sessionId;
+    kebab.dataset.title = row.title;
+    kebab.dataset.cwd = row.cwd || '';
+    kebab.dataset.cliSessionId = row.cliSessionId || '';
+
+    const menu = document.createElement('div');
+    menu.className = 'kebab-menu hidden';
+    menu.setAttribute('role', 'menu');
+    for (const item of ROW_MENU_ITEMS) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.setAttribute('role', 'menuitem');
+      b.textContent = item.label;
+      b.dataset.action = item.action;
+      menu.appendChild(b);
+    }
+
+    wrap.appendChild(kebab);
+    wrap.appendChild(menu);
+    tdAction.appendChild(wrap);
+
+    tr.appendChild(tdAction);
     tbody.appendChild(tr);
   }
 }
@@ -172,16 +212,147 @@ async function unarchive(filePath, sessionId) {
   await loadSessions();
 }
 
+// ------------------------- row menu -------------------------
+
+function closeAllMenus() {
+  for (const m of document.querySelectorAll('.kebab-menu:not(.hidden)')) {
+    m.classList.add('hidden');
+  }
+  for (const k of document.querySelectorAll('.kebab[aria-expanded="true"]')) {
+    k.setAttribute('aria-expanded', 'false');
+  }
+}
+
+function toggleMenu(kebab) {
+  const wrap = kebab.closest('.kebab-wrap');
+  const menu = wrap.querySelector('.kebab-menu');
+  const isOpen = !menu.classList.contains('hidden');
+  closeAllMenus();
+  if (!isOpen) {
+    menu.classList.remove('hidden');
+    kebab.setAttribute('aria-expanded', 'true');
+  }
+}
+
+async function handleMenuAction(action, data) {
+  switch (action) {
+    case 'open-json': {
+      const r = await window.api.openInEditor(data.path);
+      if (!r.ok) toast(r.error || 'Failed to open file.', 'error');
+      break;
+    }
+    case 'show-in-explorer': {
+      const r = await window.api.showInExplorer(data.path);
+      if (!r.ok) toast(r.error || 'Failed to reveal file.', 'error');
+      break;
+    }
+    case 'open-transcript': {
+      const r = await window.api.openTranscript(data.cwd, data.cliSessionId);
+      if (!r.ok) toast(r.error || 'Failed to open transcript.', 'error');
+      break;
+    }
+    case 'summarize': {
+      summarizeRow(data);
+      break;
+    }
+  }
+}
+
+// ------------------------- summary modal -------------------------
+
+let summaryRequestId = 0;
+
+async function summarizeRow(data) {
+  const modal = $('#summary-modal');
+  const titleEl = $('#summary-title');
+  const loadingEl = modal.querySelector('.summary-loading');
+  const contentEl = modal.querySelector('.summary-content');
+  const footerEl = modal.querySelector('.summary-footer');
+
+  titleEl.textContent = data.title || 'Summary';
+  loadingEl.classList.remove('hidden');
+  contentEl.classList.add('hidden');
+  contentEl.textContent = '';
+  footerEl.classList.add('hidden');
+
+  modal.showModal();
+
+  const id = ++summaryRequestId;
+  const result = await window.api.summarize(data.cwd, data.cliSessionId);
+
+  // If a newer request started or the user closed the modal, drop this result.
+  if (id !== summaryRequestId || !modal.open) return;
+
+  if (!result.ok) {
+    modal.close();
+    toast(result.error || 'Summarization failed.', 'error');
+    return;
+  }
+
+  loadingEl.classList.add('hidden');
+  contentEl.textContent = result.summary;
+  contentEl.classList.remove('hidden');
+  footerEl.classList.remove('hidden');
+}
+
+// ------------------------- wireup -------------------------
+
 document.addEventListener('DOMContentLoaded', () => {
   $('#search').addEventListener('input', (e) => {
     state.filter = e.target.value;
     renderRows();
   });
   $('#refresh').addEventListener('click', loadSessions);
+
+  // Single delegated handler for table-area clicks: unarchive button, kebab toggle, or menu item.
   $('#rows').addEventListener('click', (e) => {
-    const btn = e.target.closest('button.btn-unarchive');
-    if (!btn) return;
-    unarchive(btn.dataset.path, btn.dataset.sessionId);
+    const unarchiveBtn = e.target.closest('button.btn-unarchive');
+    if (unarchiveBtn) {
+      unarchive(unarchiveBtn.dataset.path, unarchiveBtn.dataset.sessionId);
+      return;
+    }
+
+    const kebab = e.target.closest('button.kebab');
+    if (kebab) {
+      toggleMenu(kebab);
+      return;
+    }
+
+    const menuItem = e.target.closest('.kebab-menu button[data-action]');
+    if (menuItem) {
+      const wrap = menuItem.closest('.kebab-wrap');
+      const kebabBtn = wrap.querySelector('.kebab');
+      const data = { ...kebabBtn.dataset };
+      closeAllMenus();
+      handleMenuAction(menuItem.dataset.action, data);
+      return;
+    }
   });
+
+  // Click anywhere outside the table area closes any open menu.
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('.kebab-wrap')) closeAllMenus();
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeAllMenus();
+  });
+
+  const modal = $('#summary-modal');
+  modal.addEventListener('click', (e) => {
+    const action = e.target.closest('[data-action]')?.dataset.action;
+    if (action === 'close') {
+      modal.close();
+      return;
+    }
+    if (action === 'copy') {
+      const text = modal.querySelector('.summary-content').textContent;
+      navigator.clipboard.writeText(text).then(
+        () => toast('Copied to clipboard.'),
+        () => toast('Copy failed.', 'error')
+      );
+    }
+  });
+
   loadSessions();
 });
