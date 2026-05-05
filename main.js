@@ -11,9 +11,8 @@ if (!app.requestSingleInstanceLock()) {
   return;
 }
 
-const SESSIONS_ROOT = process.env.APPDATA
-  ? path.join(process.env.APPDATA, 'Claude', 'claude-code-sessions')
-  : null;
+// app.getPath('appData') resolves to %APPDATA% on Windows, ~/Library/Application Support on macOS, ~/.config on Linux. Subpath verified on Windows only — macOS/Linux are inferred.
+const SESSIONS_ROOT = path.join(app.getPath('appData'), 'Claude', 'claude-code-sessions');
 
 let mainWindow = null;
 
@@ -74,13 +73,6 @@ app.on('window-all-closed', () => {
 // ------------------------- IPC -------------------------
 
 ipcMain.handle('sessions:listArchived', async () => {
-  if (!SESSIONS_ROOT) {
-    return {
-      ok: false,
-      error: 'APPDATA env var is not set; cannot locate the Claude session directory.',
-    };
-  }
-
   try {
     await fsp.access(SESSIONS_ROOT);
   } catch {
@@ -133,9 +125,6 @@ ipcMain.handle('sessions:listArchived', async () => {
 });
 
 ipcMain.handle('sessions:unarchive', async (_event, filePath) => {
-  if (!SESSIONS_ROOT) {
-    return { ok: false, error: 'Sessions directory unavailable.' };
-  }
   if (typeof filePath !== 'string' || !filePath) {
     return { ok: false, error: 'Invalid file path.' };
   }

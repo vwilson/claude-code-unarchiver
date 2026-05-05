@@ -55,15 +55,14 @@ if (!app.requestSingleInstanceLock()) {
 ### Sessions root + window state
 
 ```js
-const SESSIONS_ROOT = process.env.APPDATA
-  ? path.join(process.env.APPDATA, 'Claude', 'claude-code-sessions')
-  : null;
+// app.getPath('appData') resolves to %APPDATA% on Windows, ~/Library/Application Support on macOS, ~/.config on Linux. Subpath verified on Windows only — macOS/Linux are inferred.
+const SESSIONS_ROOT = path.join(app.getPath('appData'), 'Claude', 'claude-code-sessions');
 
 let mainWindow = null;
 ```
 
-- `APPDATA` resolves to `C:\Users\<you>\AppData\Roaming` on Windows. `path.join` handles separators correctly.
-- The `null` fallback never triggers on Windows but keeps the IPC handler from crashing if it somehow does.
+- `app.getPath('appData')` is Electron's cross-platform appData resolver. Available synchronously after `require('electron')` — no `whenReady()` needed.
+- The Windows subpath under `appData` is verified (`Claude\claude-code-sessions\<uuid>\<uuid>\local_*.json`). The macOS and Linux layouts are an educated guess — Claude Desktop *probably* uses the same `Claude/claude-code-sessions` subpath, but this hasn't been tested. If it doesn't, you'd see "Sessions directory not found" and need to update the path.
 - `mainWindow` is module-scoped so the second-instance handler can find it later.
 
 ### `createWindow()`
@@ -158,12 +157,11 @@ ipcMain.handle('sessions:listArchived', async () => {
 - `ipcMain.handle` registers an async-aware handler. The renderer calls `ipcRenderer.invoke('sessions:listArchived')` and receives the return value as a promise.
 
 ```js
-  if (!SESSIONS_ROOT) return { ok: false, error: '...' };
   try { await fsp.access(SESSIONS_ROOT); }
   catch { return { ok: false, error: `Sessions directory not found at ${SESSIONS_ROOT}.` }; }
 ```
 
-- Two early-return error states with messages safe for the renderer to display verbatim.
+- Surfaces a friendly error if the sessions directory doesn't exist (e.g. Claude Desktop isn't installed, or the macOS/Linux subpath guess is wrong).
 
 ```js
   entries = await fsp.readdir(SESSIONS_ROOT, { recursive: true, withFileTypes: true });
@@ -220,7 +218,6 @@ The careful part. Walk-through:
 
 ```js
 ipcMain.handle('sessions:unarchive', async (_event, filePath) => {
-  if (!SESSIONS_ROOT) return { ok: false, error: 'Sessions directory unavailable.' };
   if (typeof filePath !== 'string' || !filePath) return { ok: false, error: 'Invalid file path.' };
 ```
 
