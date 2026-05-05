@@ -11,7 +11,8 @@
   "license": "UNLICENSED",
   "devDependencies": {
     "electron": "latest",
-    "electron-builder": "latest"
+    "electron-builder": "latest",
+    "png-to-ico": "^3.0.1"
   },
   "build": {
     "appId": "com.victorwilson.claude-code-unarchiver",
@@ -29,6 +30,7 @@
     ],
     "win": {
       "target": "portable",
+      "icon": "build/icon.ico",
       "artifactName": "${name}-${version}-portable.${ext}"
     }
   }
