@@ -43,8 +43,8 @@ function renderRows() {
     if (!q) return true;
     return (
       (r.title || '').toLowerCase().includes(q) ||
-      (r.cwd || '').toLowerCase().includes(q) ||
-      (r.cwdShort || '').toLowerCase().includes(q) ||
+      (r.projectDir || '').toLowerCase().includes(q) ||
+      (r.projectName || '').toLowerCase().includes(q) ||
       (r.branch || '').toLowerCase().includes(q)
     );
   });
@@ -74,14 +74,17 @@ function renderRows() {
     titleEl.className = 'title';
     titleEl.textContent = row.title;
     tdTitle.appendChild(titleEl);
-    if (row.cwdShort) {
-      const subEl = document.createElement('div');
-      subEl.className = 'subtitle';
-      subEl.textContent = row.cwdShort;
-      subEl.title = row.cwd || row.cwdShort;
-      tdTitle.appendChild(subEl);
-    }
     tr.appendChild(tdTitle);
+
+    const tdProject = document.createElement('td');
+    tdProject.className = 'col-project';
+    if (row.projectName) {
+      tdProject.textContent = row.projectName;
+      tdProject.title = row.projectDir || row.projectName;
+    } else {
+      tdProject.textContent = '—';
+    }
+    tr.appendChild(tdProject);
 
     const tdBranch = document.createElement('td');
     tdBranch.className = 'col-branch';
