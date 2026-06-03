@@ -147,15 +147,14 @@ tbody tr:hover {
   word-break: break-word;
 }
 
-.col-title .subtitle {
-  font-size: 12px;
-  color: #6e7781;
-  margin-top: 2px;
+.col-project {
+  width: 180px;
+  color: #57606a;
   word-break: break-word;
 }
 
 .col-branch {
-  width: 220px;
+  width: 200px;
   font-family: ui-monospace, SFMono-Regular, "Menlo", "Consolas", monospace;
   font-size: 12px;
   color: #57606a;

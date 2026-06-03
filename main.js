@@ -108,13 +108,17 @@ ipcMain.handle('sessions:listArchived', async () => {
     if (parsed.isArchived !== true) continue;
 
     const cwd = parsed.cwd || parsed.originCwd || '';
+    // For worktree sessions cwd is the worktree dir, but originCwd is the repo root.
+    // Show the repo root as the project; keep cwd for transcript lookup.
+    const projectDir = parsed.originCwd || cwd;
     rows.push({
       filePath,
       sessionId: parsed.sessionId || entry.name.replace(/\.json$/, ''),
       cliSessionId: parsed.cliSessionId || null,
       title: parsed.title || '(untitled)',
       cwd,
-      cwdShort: cwd ? path.basename(cwd) : '',
+      projectDir,
+      projectName: projectDir ? path.basename(projectDir) : '',
       branch: parsed.branch || parsed.worktreeName || '',
       lastActivityAt: parsed.lastActivityAt || parsed.createdAt || 0,
       createdAt: parsed.createdAt || 0,

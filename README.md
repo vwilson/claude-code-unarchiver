@@ -14,7 +14,7 @@ It also gives you a few conveniences per session: open the raw JSON, reveal it i
 
 - **Lists archived sessions** — recursively scans `%APPDATA%/Claude/claude-code-sessions` for `local_*.json` files where `isArchived === true`, newest first.
 - **Un-archives in one click** — flips `isArchived` to `false` with an atomic write (temp file + rename) and indentation preserved.
-- **Live filter** — type to filter by title, working directory, or branch (in-memory, no re-scan).
+- **Live filter** — type to filter by title, project, or branch (in-memory, no re-scan).
 - **Per-row "⋯" menu:**
   - **Open JSON** — opens the session file in your OS default handler.
   - **Open with VS Code / Notepad++** — shown only when the editor is detected on disk (Windows).
@@ -309,13 +309,15 @@ ipcMain.handle('sessions:listArchived', async () => {
 
 ```js
     const cwd = parsed.cwd || parsed.originCwd || '';
+    const projectDir = parsed.originCwd || cwd;
     rows.push({
       filePath,
       sessionId: parsed.sessionId || entry.name.replace(/\.json$/, ''),
       cliSessionId: parsed.cliSessionId || null,
       title: parsed.title || '(untitled)',
       cwd,
-      cwdShort: cwd ? path.basename(cwd) : '',
+      projectDir,
+      projectName: projectDir ? path.basename(projectDir) : '',
       branch: parsed.branch || parsed.worktreeName || '',
       lastActivityAt: parsed.lastActivityAt || parsed.createdAt || 0,
       createdAt: parsed.createdAt || 0,
@@ -328,6 +330,7 @@ ipcMain.handle('sessions:listArchived', async () => {
 - Project to a small row object. The fat `enabledMcpTools`, `remoteMcpServersConfig`, and `alwaysAllowedReasons` blobs **never cross IPC** — they stay on the main side. Each row is a few hundred bytes instead of 100 KB.
 - `cliSessionId` rides along because the transcript and summarize features need it to locate the `.jsonl` in `PROJECTS_ROOT`.
 - `branch` falls back to `worktreeName`, so worktree-based sessions still show something useful.
+- `cwd` vs `projectDir` — `cwd` is the session's actual working directory; for a worktree session that's the `…/.claude/worktrees/<name>` dir, while `originCwd` is the repo root. The **Project** column shows `projectDir` (the root, from `originCwd`, with `projectName` as its basename); `cwd` is kept only for transcript lookup, which is keyed on the actual working directory. For non-worktree sessions the two are identical.
 - `??` (nullish coalescing) on `prNumber` and friends: preserves `0` if it ever appeared. `||` everywhere else where empty-string == fallback is fine.
 
 ```js
@@ -716,6 +719,7 @@ contextBridge.exposeInMainWorld('api', {
       <tr>
         <th class="col-date">Last activity</th>
         <th class="col-title">Title</th>
+        <th class="col-project">Project</th>
         <th class="col-branch">Branch</th>
         <th class="col-pr">PR</th>
         <th class="col-action"></th>
@@ -811,8 +815,8 @@ function getRowMenuItems() {
 const filtered = state.rows.filter((r) => {
   if (!q) return true;
   return (r.title || '').toLowerCase().includes(q) ||
-         (r.cwd || '').toLowerCase().includes(q) ||
-         (r.cwdShort || '').toLowerCase().includes(q) ||
+         (r.projectDir || '').toLowerCase().includes(q) ||
+         (r.projectName || '').toLowerCase().includes(q) ||
          (r.branch || '').toLowerCase().includes(q);
 });
 
