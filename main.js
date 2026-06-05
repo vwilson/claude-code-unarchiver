@@ -347,6 +347,57 @@ function spawnClaudePrint(prompt) {
   return spawn('claude', ['-p', prompt], { stdio: ['pipe', 'pipe', 'pipe'] });
 }
 
+let gitCmdCache = null;
+
+// Resolve the git executable. On Windows we prefer a known install path; the '.exe'
+// fallback lets CreateProcess find it on PATH without going through a shell.
+function gitCommand() {
+  if (gitCmdCache) return gitCmdCache;
+  if (process.platform !== 'win32') return (gitCmdCache = 'git');
+  const candidates = [
+    process.env.PROGRAMFILES && path.join(process.env.PROGRAMFILES, 'Git', 'cmd', 'git.exe'),
+    process.env['PROGRAMFILES(X86)'] && path.join(process.env['PROGRAMFILES(X86)'], 'Git', 'cmd', 'git.exe'),
+    process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs', 'Git', 'cmd', 'git.exe'),
+  ].filter(Boolean);
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return (gitCmdCache = p);
+  }
+  return (gitCmdCache = 'git.exe');
+}
+
+// Run git with an explicit argv (never a shell string) so paths and refs can't be
+// reinterpreted as options or shell metacharacters. Resolves instead of rejecting.
+function runGit(args, timeoutMs = 120_000) {
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn(gitCommand(), args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    } catch (err) {
+      resolve({ code: -1, stdout: '', stderr: err.message || String(err), errCode: err && err.code });
+      return;
+    }
+    let stdout = '';
+    let stderr = '';
+    let done = false;
+    const finish = (res) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(res);
+    };
+    const timer = setTimeout(() => {
+      try { child.kill(); } catch {}
+      finish({ code: -1, stdout: stdout.trim(), stderr: 'git timed out.', timedOut: true });
+    }, timeoutMs);
+    child.stdout.on('data', (d) => { stdout += d.toString(); });
+    child.stderr.on('data', (d) => { stderr += d.toString(); });
+    child.on('error', (err) =>
+      finish({ code: -1, stdout: stdout.trim(), stderr: (stderr || err.message).trim(), errCode: err && err.code })
+    );
+    child.on('close', (code) => finish({ code, stdout: stdout.trim(), stderr: stderr.trim() }));
+  });
+}
+
 // ------------------------- additional IPC -------------------------
 
 ipcMain.handle('editors:detect', async () => {
@@ -391,6 +442,89 @@ ipcMain.handle('sessions:showInExplorer', async (_event, filePath) => {
   }
   shell.showItemInFolder(normalized);
   return { ok: true };
+});
+
+// Recreate a session's git worktree that was pruned when the session was archived.
+// Deliberately conservative: only the safe case (worktree dir missing + branch still
+// present) proceeds; orphaned/populated dirs and deleted branches are refused with an
+// explanation so we never clobber unsaved work. Paths and the branch come from the
+// confined session JSON itself, not from the renderer.
+ipcMain.handle('sessions:restoreWorktree', async (_event, filePath) => {
+  const normalized = withinSessionsRoot(filePath);
+  if (!normalized) {
+    return { ok: false, error: 'Refusing to act on a file outside the sessions directory.' };
+  }
+  const base = path.basename(normalized);
+  if (!base.startsWith('local_') || !base.endsWith('.json')) {
+    return { ok: false, error: 'Not a Claude session JSON.' };
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(await fsp.readFile(normalized, 'utf8'));
+  } catch (err) {
+    return { ok: false, error: `Failed to read session file: ${err.message}` };
+  }
+
+  const worktreePath = typeof parsed.cwd === 'string' ? parsed.cwd : '';
+  const repoRoot = typeof parsed.originCwd === 'string' ? parsed.originCwd : '';
+  const branch = typeof parsed.branch === 'string' ? parsed.branch : '';
+
+  if (!repoRoot || !worktreePath || path.resolve(repoRoot) === path.resolve(worktreePath)) {
+    return { ok: false, error: 'This session was not run in a git worktree — there is nothing to restore.' };
+  }
+  if (!branch) {
+    return { ok: false, error: 'Session has no recorded branch, so its worktree cannot be recreated.' };
+  }
+  // The branch is passed to git as an argument; keep it to a plain ref so it can't be
+  // read as an option (leading '-') or carry shell/glob metacharacters.
+  if (branch.startsWith('-') || /[\s~^:?*[\]\\\x00-\x1f]/.test(branch)) {
+    return { ok: false, error: `Refusing to restore: unexpected branch name "${branch}".` };
+  }
+  // Only ever recreate worktrees in their canonical location under the repo, so a malformed
+  // session file can't point the checkout at an arbitrary directory.
+  const wtRoot = path.join(path.resolve(repoRoot), '.claude', 'worktrees');
+  if (!path.resolve(worktreePath).startsWith(wtRoot + path.sep)) {
+    return { ok: false, error: "Session worktree path is not under the repo's .claude/worktrees — refusing to restore." };
+  }
+
+  if (fs.existsSync(worktreePath)) {
+    if (fs.existsSync(path.join(worktreePath, '.git'))) {
+      return { ok: false, error: `The worktree already exists at ${worktreePath}.` };
+    }
+    return {
+      ok: false,
+      error: `A folder already exists at ${worktreePath} but isn't a git worktree — it may hold unsaved work. Move or delete it, then restore.`,
+    };
+  }
+
+  const inside = await runGit(['-C', repoRoot, 'rev-parse', '--is-inside-work-tree']);
+  if (inside.errCode === 'ENOENT') {
+    return { ok: false, error: 'Git was not found on PATH. Install Git to restore worktrees.' };
+  }
+  if (inside.code !== 0 || inside.stdout !== 'true') {
+    return { ok: false, error: `Repo root is missing or not a git repository: ${repoRoot}` };
+  }
+
+  const branchOk = await runGit(['-C', repoRoot, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]);
+  if (branchOk.code !== 0) {
+    return {
+      ok: false,
+      error: `Branch "${branch}" no longer exists (likely merged and deleted), so its worktree can't be recreated.`,
+    };
+  }
+
+  // Drop any stale admin entry for the now-missing worktree (frees the branch), then recreate.
+  await runGit(['-C', repoRoot, 'worktree', 'prune']);
+  try {
+    await fsp.mkdir(path.dirname(worktreePath), { recursive: true });
+  } catch {}
+  const add = await runGit(['-C', repoRoot, 'worktree', 'add', worktreePath, branch]);
+  if (add.code !== 0) {
+    const detail = (add.stderr || add.stdout || 'unknown error').split(/\r?\n/)[0];
+    return { ok: false, error: `git worktree add failed: ${detail}` };
+  }
+  return { ok: true, worktreePath, branch };
 });
 
 ipcMain.handle('sessions:openTranscript', async (_event, cwd, cliSessionId) => {
