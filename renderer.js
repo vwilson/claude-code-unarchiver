@@ -172,9 +172,12 @@ function toast(message, kind = 'info') {
 }
 
 function showBanner(message) {
-  const banner = $('#banner');
-  banner.textContent = message;
-  banner.classList.remove('hidden');
+  $('#banner-text').textContent = message;
+  $('#banner').classList.remove('hidden');
+}
+
+function hideBanner() {
+  $('#banner').classList.add('hidden');
 }
 
 async function loadSessions() {
@@ -321,7 +324,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     state.filter = e.target.value;
     renderRows();
   });
-  $('#refresh').addEventListener('click', loadSessions);
+  $('#refresh').addEventListener('click', () => {
+    hideBanner();
+    loadSessions();
+  });
+  $('#banner-close').addEventListener('click', hideBanner);
 
   // Single delegated handler for table-area clicks: unarchive button, kebab toggle, or menu item.
   $('#rows').addEventListener('click', (e) => {
