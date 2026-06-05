@@ -5,6 +5,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('api', {
   listArchived: () => ipcRenderer.invoke('sessions:listArchived'),
   unarchive: (filePath) => ipcRenderer.invoke('sessions:unarchive', filePath),
+  restoreWorktree: (filePath) => ipcRenderer.invoke('sessions:restoreWorktree', filePath),
   openInEditor: (filePath) => ipcRenderer.invoke('sessions:openInEditor', filePath),
   showInExplorer: (filePath) => ipcRenderer.invoke('sessions:showInExplorer', filePath),
   openTranscript: (cwd, cliSessionId) =>

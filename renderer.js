@@ -22,7 +22,13 @@ function fmtDate(ms) {
   return dateFmt.format(new Date(ms));
 }
 
-function getRowMenuItems() {
+// A worktree session ran in <repo>/.claude/worktrees/<name>; cwd still carries that path
+// even after the worktree was pruned, so we can offer to restore it.
+function isWorktreeSession(row) {
+  return !!(row.branch && row.cwd && /[\\/]\.claude[\\/]worktrees[\\/]/i.test(row.cwd));
+}
+
+function getRowMenuItems(row) {
   const items = [{ action: 'open-json', label: 'Open JSON' }];
   if (state.editors.vscode) items.push({ action: 'open-vscode', label: 'Open with VS Code' });
   if (state.editors.notepadpp) items.push({ action: 'open-notepadpp', label: 'Open with Notepad++' });
@@ -31,6 +37,9 @@ function getRowMenuItems() {
     { action: 'open-transcript', label: 'Open transcript' },
     { action: 'summarize', label: 'Summarize' }
   );
+  if (isWorktreeSession(row)) {
+    items.push({ action: 'restore-worktree', label: 'Restore worktree' });
+  }
   return items;
 }
 
@@ -138,7 +147,7 @@ function renderRows() {
     const menu = document.createElement('div');
     menu.className = 'kebab-menu hidden';
     menu.setAttribute('role', 'menu');
-    for (const item of getRowMenuItems()) {
+    for (const item of getRowMenuItems(row)) {
       const b = document.createElement('button');
       b.type = 'button';
       b.setAttribute('role', 'menuitem');
@@ -277,7 +286,21 @@ async function handleMenuAction(action, data) {
       summarizeRow(data);
       break;
     }
+    case 'restore-worktree': {
+      restoreWorktree(data);
+      break;
+    }
   }
+}
+
+async function restoreWorktree(data) {
+  toast('Restoring worktree…');
+  const r = await window.api.restoreWorktree(data.path);
+  if (!r.ok) {
+    toast(r.error || 'Restore failed.', 'error');
+    return;
+  }
+  toast(`Worktree restored at ${r.worktreePath}.`);
 }
 
 // ------------------------- summary modal -------------------------
