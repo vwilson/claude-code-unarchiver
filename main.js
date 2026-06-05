@@ -398,6 +398,22 @@ function runGit(args, timeoutMs = 120_000) {
   });
 }
 
+// Return the exact path string git has registered for a worktree at `worktreePath`, or null.
+// Matching is by resolved path (case-insensitive on Windows) so separator/casing differences
+// between the session JSON and git's record don't matter.
+async function findRegisteredWorktree(repoRoot, worktreePath) {
+  const list = await runGit(['-C', repoRoot, 'worktree', 'list', '--porcelain']);
+  if (list.code !== 0) return null;
+  const norm = (p) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
+  const target = norm(worktreePath);
+  for (const line of list.stdout.split(/\r?\n/)) {
+    if (!line.startsWith('worktree ')) continue;
+    const wt = line.slice('worktree '.length).trim();
+    if (wt && norm(wt) === target) return wt;
+  }
+  return null;
+}
+
 // ------------------------- additional IPC -------------------------
 
 ipcMain.handle('editors:detect', async () => {
@@ -514,8 +530,14 @@ ipcMain.handle('sessions:restoreWorktree', async (_event, filePath) => {
     };
   }
 
-  // Drop any stale admin entry for the now-missing worktree (frees the branch), then recreate.
-  await runGit(['-C', repoRoot, 'worktree', 'prune']);
+  // If this exact worktree still has a stale admin entry (its dir is gone), remove just that one
+  // before recreating. Deliberately NOT 'git worktree prune', which is repo-wide and would also
+  // drop unrelated prunable worktrees (e.g. one on a temporarily missing drive). The dir is known
+  // absent here (checked above), so removing its entry is safe and never touches files.
+  const stale = await findRegisteredWorktree(repoRoot, worktreePath);
+  if (stale) {
+    await runGit(['-C', repoRoot, 'worktree', 'remove', '--force', stale]);
+  }
   try {
     await fsp.mkdir(path.dirname(worktreePath), { recursive: true });
   } catch {}
