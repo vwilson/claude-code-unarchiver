@@ -1,6 +1,10 @@
 'use strict';
 
 const $ = (sel) => document.querySelector(sel);
+const {
+  formatDate: fmtDate,
+  isWorktreeSession,
+} = window.rendererUtils;
 
 const state = {
   rows: [],
@@ -9,23 +13,56 @@ const state = {
   editors: { vscode: false, notepadpp: false },
 };
 
-const dateFmt = new Intl.DateTimeFormat(undefined, {
-  month: 'short',
-  day: 'numeric',
-  year: 'numeric',
-  hour: '2-digit',
-  minute: '2-digit',
-});
-
-function fmtDate(ms) {
-  if (!ms) return '—';
-  return dateFmt.format(new Date(ms));
+function errorText(error, fallback) {
+  return error && typeof error.message === 'string' && error.message
+    ? error.message
+    : fallback;
 }
 
-// A worktree session ran in <repo>/.claude/worktrees/<name>; cwd still carries that path
-// even after the worktree was pruned, so we can offer to restore it.
-function isWorktreeSession(row) {
-  return !!(row.branch && row.cwd && /[\\/]\.claude[\\/]worktrees[\\/]/i.test(row.cwd));
+function safeString(value, fallback = '') {
+  return typeof value === 'string' ? value : fallback;
+}
+
+function safeHttpUrl(value) {
+  if (typeof value !== 'string') return '';
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+      ? parsed.href
+      : '';
+  } catch {
+    return '';
+  }
+}
+
+function normalizeRows(value) {
+  if (!Array.isArray(value)) return [];
+
+  return value.flatMap((row) => {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) return [];
+
+    const filePath = safeString(row.filePath);
+    const sessionId = safeString(row.sessionId);
+    if (!filePath || !sessionId) return [];
+
+    const timestamp = Number(row.lastActivityAt);
+    const prNumber = Number(row.prNumber);
+
+    return [{
+      filePath,
+      sessionId,
+      cliSessionId: safeString(row.cliSessionId),
+      title: safeString(row.title) || '(untitled)',
+      cwd: safeString(row.cwd),
+      projectDir: safeString(row.projectDir),
+      projectName: safeString(row.projectName),
+      branch: safeString(row.branch),
+      lastActivityAt: Number.isFinite(timestamp) ? timestamp : 0,
+      prNumber: Number.isSafeInteger(prNumber) && prNumber > 0 ? prNumber : null,
+      prRepository: safeString(row.prRepository),
+      prUrl: safeHttpUrl(row.prUrl),
+    }];
+  });
 }
 
 function getRowMenuItems(row) {
@@ -191,17 +228,29 @@ function hideBanner() {
 
 async function loadSessions() {
   setStatus('Loading…');
-  const result = await window.api.listArchived();
-  if (!result.ok) {
+  let result;
+  try {
+    result = await window.api.listArchived();
+  } catch (error) {
     state.rows = [];
     renderRows();
-    setStatus('');
-    toast(result.error, 'error');
+    setStatus('Unable to load archived sessions.');
+    toast(errorText(error, 'Failed to load archived sessions.'), 'error');
     return;
   }
-  state.rows = result.rows;
+
+  if (!result || result.ok !== true) {
+    state.rows = [];
+    renderRows();
+    setStatus('Unable to load archived sessions.');
+    toast(safeString(result && result.error, 'Failed to load archived sessions.'), 'error');
+    return;
+  }
+
+  state.rows = normalizeRows(result.rows);
   const count = state.rows.length;
-  setStatus(`${count} archived session${count === 1 ? '' : 's'} · ${result.root}`);
+  const root = safeString(result.root, 'unknown location');
+  setStatus(`${count} archived session${count === 1 ? '' : 's'} · ${root}`);
   renderRows();
 }
 
@@ -214,14 +263,24 @@ async function unarchive(filePath, sessionId) {
     btn.textContent = 'Working…';
   }
 
-  const result = await window.api.unarchive(filePath);
-
-  if (!result.ok) {
+  let result;
+  try {
+    result = await window.api.unarchive(filePath);
+  } catch (error) {
     if (btn) {
       btn.disabled = false;
       btn.textContent = 'Unarchive';
     }
-    toast(result.error || 'Unarchive failed.', 'error');
+    toast(errorText(error, 'Unarchive failed.'), 'error');
+    return;
+  }
+
+  if (!result || result.ok !== true) {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = 'Unarchive';
+    }
+    toast(safeString(result && result.error, 'Unarchive failed.'), 'error');
     return;
   }
 
@@ -256,51 +315,66 @@ function toggleMenu(kebab) {
 }
 
 async function handleMenuAction(action, data) {
-  switch (action) {
-    case 'open-json': {
-      const r = await window.api.openInEditor(data.path);
-      if (!r.ok) toast(r.error || 'Failed to open file.', 'error');
-      break;
+  try {
+    switch (action) {
+      case 'open-json': {
+        const r = await window.api.openInEditor(data.path);
+        if (!r || r.ok !== true) {
+          toast(safeString(r && r.error, 'Failed to open file.'), 'error');
+        }
+        break;
+      }
+      case 'show-in-explorer': {
+        const r = await window.api.showInExplorer(data.path);
+        if (!r || r.ok !== true) {
+          toast(safeString(r && r.error, 'Failed to reveal file.'), 'error');
+        }
+        break;
+      }
+      case 'open-vscode': {
+        const r = await window.api.openWithEditor('vscode', data.path);
+        if (!r || r.ok !== true) {
+          toast(safeString(r && r.error, 'Failed to open in VS Code.'), 'error');
+        }
+        break;
+      }
+      case 'open-notepadpp': {
+        const r = await window.api.openWithEditor('notepadpp', data.path);
+        if (!r || r.ok !== true) {
+          toast(safeString(r && r.error, 'Failed to open in Notepad++.'), 'error');
+        }
+        break;
+      }
+      case 'open-transcript': {
+        const r = await window.api.openTranscript(data.cwd, data.cliSessionId);
+        if (!r || r.ok !== true) {
+          toast(safeString(r && r.error, 'Failed to open transcript.'), 'error');
+        }
+        break;
+      }
+      case 'summarize': {
+        await summarizeRow(data);
+        break;
+      }
+      case 'restore-worktree': {
+        await restoreWorktree(data);
+        break;
+      }
     }
-    case 'show-in-explorer': {
-      const r = await window.api.showInExplorer(data.path);
-      if (!r.ok) toast(r.error || 'Failed to reveal file.', 'error');
-      break;
-    }
-    case 'open-vscode': {
-      const r = await window.api.openWithEditor('vscode', data.path);
-      if (!r.ok) toast(r.error || 'Failed to open in VS Code.', 'error');
-      break;
-    }
-    case 'open-notepadpp': {
-      const r = await window.api.openWithEditor('notepadpp', data.path);
-      if (!r.ok) toast(r.error || 'Failed to open in Notepad++.', 'error');
-      break;
-    }
-    case 'open-transcript': {
-      const r = await window.api.openTranscript(data.cwd, data.cliSessionId);
-      if (!r.ok) toast(r.error || 'Failed to open transcript.', 'error');
-      break;
-    }
-    case 'summarize': {
-      summarizeRow(data);
-      break;
-    }
-    case 'restore-worktree': {
-      restoreWorktree(data);
-      break;
-    }
+  } catch (error) {
+    toast(errorText(error, 'The requested action failed.'), 'error');
   }
 }
 
 async function restoreWorktree(data) {
   toast('Restoring worktree…');
   const r = await window.api.restoreWorktree(data.path);
-  if (!r.ok) {
-    toast(r.error || 'Restore failed.', 'error');
+  if (!r || r.ok !== true) {
+    toast(safeString(r && r.error, 'Restore failed.'), 'error');
     return;
   }
-  toast(`Worktree restored at ${r.worktreePath}.`);
+  const restoredPath = safeString(r.worktreePath);
+  toast(restoredPath ? `Worktree restored at ${restoredPath}.` : 'Worktree restored.');
 }
 
 // ------------------------- summary modal -------------------------
@@ -323,19 +397,34 @@ async function summarizeRow(data) {
   modal.showModal();
 
   const id = ++summaryRequestId;
-  const result = await window.api.summarize(data.cwd, data.cliSessionId);
+  let result;
+  try {
+    result = await window.api.summarize(data.cwd, data.cliSessionId);
+  } catch (error) {
+    if (id !== summaryRequestId || !modal.open) return;
+    modal.close();
+    toast(errorText(error, 'Summarization failed.'), 'error');
+    return;
+  }
 
   // If a newer request started or the user closed the modal, drop this result.
   if (id !== summaryRequestId || !modal.open) return;
 
-  if (!result.ok) {
+  if (!result || result.ok !== true) {
     modal.close();
-    toast(result.error || 'Summarization failed.', 'error');
+    toast(safeString(result && result.error, 'Summarization failed.'), 'error');
+    return;
+  }
+
+  const summary = safeString(result.summary);
+  if (!summary) {
+    modal.close();
+    toast('Summarization returned an invalid response.', 'error');
     return;
   }
 
   loadingEl.classList.add('hidden');
-  contentEl.textContent = result.summary;
+  contentEl.textContent = summary;
   contentEl.classList.remove('hidden');
   footerEl.classList.remove('hidden');
 }
@@ -349,7 +438,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
   $('#refresh').addEventListener('click', () => {
     hideBanner();
-    loadSessions();
+    void loadSessions();
   });
   $('#banner-close').addEventListener('click', hideBanner);
 
@@ -357,7 +446,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('#rows').addEventListener('click', (e) => {
     const unarchiveBtn = e.target.closest('button.btn-unarchive');
     if (unarchiveBtn) {
-      unarchive(unarchiveBtn.dataset.path, unarchiveBtn.dataset.sessionId);
+      void unarchive(unarchiveBtn.dataset.path, unarchiveBtn.dataset.sessionId);
       return;
     }
 
@@ -373,7 +462,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       const kebabBtn = wrap.querySelector('.kebab');
       const data = { ...kebabBtn.dataset };
       closeAllMenus();
-      handleMenuAction(menuItem.dataset.action, data);
+      void handleMenuAction(menuItem.dataset.action, data);
       return;
     }
   });
@@ -403,6 +492,16 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   });
 
-  state.editors = await window.api.detectEditors();
-  loadSessions();
+  try {
+    const editors = await window.api.detectEditors();
+    state.editors = {
+      vscode: editors && editors.vscode === true,
+      notepadpp: editors && editors.notepadpp === true,
+    };
+  } catch (error) {
+    state.editors = { vscode: false, notepadpp: false };
+    toast(errorText(error, 'Editor detection failed.'), 'error');
+  }
+
+  await loadSessions();
 });
