@@ -1,56 +1,105 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+## Project
 
-## What this is
-
-A single-purpose Electron desktop app (Windows-first) that lists **archived** Claude Code sessions and lets the user un-archive them by flipping `isArchived: true → false` in each session's JSON file. Secondary features: open the session JSON in an editor, reveal it in Explorer, open the matching CLI transcript, and generate an AI summary of a session by shelling out to the `claude` CLI.
+Claude Code Unarchiver is a Windows-first Electron app that lists archived
+Claude Desktop Code sessions and restores them by changing
+`isArchived: true` to `false`. Secondary actions open session files and
+transcripts or summarize a transcript through the external `claude` CLI.
 
 ## Commands
 
-```bash
-npm install      # required first — node_modules is gitignored and not checked in
-npm start        # launch the app (electron .)
-npm run dist     # build the portable Windows .exe into dist/ via electron-builder
+```console
+npm ci
+npm start
+npm test
+npm run check
+npm run pack
+npm run dist
 ```
 
-- **No test suite, no linter, no build/bundler step.** Source is plain CommonJS + vanilla HTML/CSS/JS loaded directly by Electron — there is nothing to compile. Verify changes by running `npm start` and exercising the UI.
-- The app icon (`build/icon.ico`) was generated from `build/icon.png` using the `png-to-ico` devDependency; there is no npm script for it (run manually if the PNG changes).
+Node `>=22.12.0 <25` is supported. Dependencies are exact and the lockfile is
+committed. Keep `package.json` and `package-lock.json` in sync.
 
 ## Architecture
 
-Standard hardened-Electron three-context split. Privilege decreases from main → preload → renderer, and the **only** channel between them is the `window.api` object.
+- `main.js`: Electron lifecycle, trusted IPC registration, editor detection, and
+  orchestration.
+- `preload.js`: narrow `window.api` bridge.
+- `renderer.js` / `renderer-utils.js`: sandboxed UI and resilient formatting.
+- `lib/security.js`: navigation and IPC sender policy.
+- `lib/session-store.js`: session validation and atomic unarchive writes.
+- `lib/worktree-restorer.js`: validated, bounded Git worktree restoration.
+- `lib/transcript-paths.js`: UUID validation and realpath-confined transcript
+  discovery.
+- `lib/transcript-extractor.js`: bounded incremental JSONL extraction.
+- `lib/summarizer.js`: isolated Claude CLI invocation and process supervision.
+- `test/`: Node built-in test suite.
 
-- **[main.js](main.js)** — main process (Node, full filesystem access). Owns the window, app lifecycle, and every `ipcMain.handle(...)` handler. All I/O lives here.
-- **[preload.js](preload.js)** — the bridge. Runs isolated from the page but with `require('electron')`. `contextBridge.exposeInMainWorld('api', {...})` maps each renderer-callable function to an `ipcRenderer.invoke(channel, ...)`. **To add a feature you must touch all three layers: a handler in main.js, a one-line wrapper in preload.js, and the caller in renderer.js.**
-- **[renderer.js](renderer.js)** — sandboxed UI logic. No Node access; can only call `window.api.*`. Builds all DOM via `createElement` + `textContent` (never `innerHTML`) so session titles/paths can't inject markup.
-- **[index.html](index.html)** / **[styles.css](styles.css)** — the table UI, summary `<dialog>`, and toast/banner elements that renderer.js populates.
+The renderer must not gain Node access. Continue using `createElement` and
+`textContent`, never `innerHTML`.
 
-### IPC channels (the real API surface)
+## Filesystem roots
 
-`sessions:listArchived`, `sessions:unarchive`, `sessions:openInEditor`, `sessions:showInExplorer`, `sessions:openTranscript`, `sessions:summarize`, `editors:detect`, `editors:open`. Each is defined in main.js and wrapped in preload.js — keep those two in sync.
+- `SESSIONS_ROOT`:
+  `<appData>/Claude/claude-code-sessions`
+- `PROJECTS_ROOT`:
+  `~/.claude/projects`
 
-### Two filesystem roots
+Every privileged path must be revalidated in the main process. Lexical
+`startsWith` checks are insufficient: use `realpath` plus `path.relative`
+containment and require the expected file type.
 
-- `SESSIONS_ROOT` = `<appData>/Claude/claude-code-sessions` — Claude Desktop's session JSON files (`local_*.json`), scanned recursively. This is the data the app reads and writes.
-- `PROJECTS_ROOT` = `~/.claude/projects` — Claude Code CLI transcripts (`<cliSessionId>.jsonl`), used only by the transcript/summarize features.
-- **Linking a session to its transcript:** a session's `cwd` is encoded into a project-dir name by replacing each of `: \ / .` with `-` (see `findTranscriptFor`); the `<cliSessionId>.jsonl` lives inside. There's a fallback that scans all project dirs by the globally-unique `cliSessionId`.
+Transcript IDs are canonical lowercase UUID v4 values. Validate before any
+filesystem call, and return only the canonical in-root transcript path.
 
-## Invariants to preserve
+## IPC and navigation
 
-These are the load-bearing, easy-to-break details — don't regress them:
+Every channel is registered through the centralized trusted-handler wrapper.
+Calls must come from the current window's main frame at the exact
+`pathToFileURL(index.html).href`. New channels must use the same wrapper.
 
-1. **Path confinement.** Every handler that receives a `filePath` must re-resolve it and confirm it sits inside `SESSIONS_ROOT` before touching disk — via `withinSessionsRoot()`, or the inline check in `sessions:unarchive`. The `startsWith(root + path.sep)` form (with the separator) is deliberate; dropping `path.sep` reopens a prefix-match escape (`...-sessions-evil/`). Writes additionally require a `local_*.json` filename.
-2. **Atomic, format-preserving writes.** Unarchive writes to a `*.tmp.*` sibling then `rename`s over the target (atomic on same NTFS volume). It sniffs the original file's indentation and trailing newline so the rewrite is a minimal one-line diff. It retries once after 150 ms on Windows lock errors (`EPERM`/`EBUSY`/`EACCES`). Preserve all of this when editing the write path.
-3. **Renderer stays injection-safe.** Keep using `textContent`/`createElement`; never introduce `innerHTML`. This pairs with the CSP in index.html and `contextIsolation`/`sandbox`/`nodeIntegration:false` in `createWindow`.
-4. **`listArchived` returns thin rows.** Large session fields (`enabledMcpTools`, `remoteMcpServersConfig`, etc.) are intentionally dropped before crossing IPC. Don't widen the row shape unless the UI needs it.
-5. **Summarize depends on the external `claude` CLI** being on PATH (`claude -p`, Windows path goes through `cmd.exe` with manual quoting in `spawnClaudePrint`). It is not bundled.
-6. **`build.files` in package.json is an allowlist.** Any new top-level source file you add must be appended there or it won't ship in the portable build.
+The application window may navigate only to that exact URL. Deny all popups and
+open only parsed HTTP(S) URLs externally.
 
-## Platform note
+## Session writes
 
-Only the Windows path under `appData` (`Claude\claude-code-sessions\...`) is verified. The macOS/Linux locations are inferred from `app.getPath('appData')` and untested — symptom of a wrong guess is a "Sessions directory not found" error.
+Unarchive must retain all of these properties:
 
-## README
+- schema validation before mutation;
+- same-directory random temporary file and atomic rename;
+- one lock-related rename retry;
+- minified/tabs/space indentation;
+- LF versus CRLF;
+- trailing-newline presence; and
+- basic file mode/ownership where supported.
 
-[README.md](README.md) is a detailed line-by-line walkthrough of the original code, but it predates the editor-detection, transcript, and summarize features — it documents only the first two IPC channels. Treat main.js as the source of truth; update the README only if asked.
+Keep per-file scan parsing, validation, and row construction inside one fault
+boundary so a malformed record cannot reject the entire list operation.
+
+## Worktree restoration
+
+Restoration is explicit and must reread all repository, worktree, and branch
+values from the canonically confined session JSON. Require an absent target
+strictly beneath the real repository's `.claude/worktrees` directory and a
+verified local branch. Never overwrite an existing path, follow a link escape,
+or run repository-wide `git worktree prune`; remove only an exact stale
+registration. Keep Git argv shell-free, disable hooks, cap output, and retain a
+bounded timeout/termination lifecycle.
+
+## Summarization
+
+Transcript text is untrusted and may contain prompt injection. The invocation
+must keep safe mode, no tools, no settings sources, strict/no MCP configuration,
+disabled slash commands and Chrome integration, non-interactive permissions,
+neutral working directory, and no session persistence. Transcript-derived text
+must appear only on stdin.
+
+Do not regress the 1 MiB JSONL line limit, 200,000-character head/tail budget,
+independent 64 KiB stdout/stderr caps, two-minute timeout, or single-settlement
+error handling.
+
+## Packaging
+
+`build.files` is an allowlist. Runtime files outside the existing `lib/**/*`
+pattern must be added explicitly. Tests and development scripts should not ship.

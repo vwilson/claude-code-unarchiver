@@ -5,14 +5,25 @@
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "dist": "electron-builder"
+    "test": "node --test",
+    "check:syntax": "node scripts/check-syntax.js",
+    "check": "npm run check:syntax && npm test",
+    "pack": "electron-builder --dir",
+    "dist": "electron-builder --win portable"
   },
   "private": true,
   "license": "UNLICENSED",
+  "engines": {
+    "node": ">=22.12.0 <25",
+    "npm": ">=10"
+  },
   "devDependencies": {
-    "electron": "latest",
-    "electron-builder": "latest",
-    "png-to-ico": "^3.0.1"
+    "electron": "43.2.0",
+    "electron-builder": "27.0.0-alpha.6",
+    "png-to-ico": "3.0.2"
+  },
+  "overrides": {
+    "ejs": "6.0.1"
   },
   "build": {
     "appId": "com.victorwilson.claude-code-unarchiver",
@@ -24,6 +35,8 @@
       "main.js",
       "preload.js",
       "index.html",
+      "lib/**/*",
+      "renderer-utils.js",
       "renderer.js",
       "styles.css",
       "package.json"
